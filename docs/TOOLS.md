@@ -166,8 +166,11 @@ extractor gets one; ingest time is only the last fallback. Delta ingest follows 
 ```jsonc
 { "org": "alias", "object": "Account", "field": "Industry",
   "include_grants": false, "mermaid": false }
-// output.data: { readers: [...], writers: [...], grants: [...], grants_count }
+// output.data: { readers: [...], writers: [...], readers_total, writers_total,
+//                readers_truncated, writers_truncated, grants: [...], grants_count, caveats: [...] }
 ```
+
+`readers` / `writers` are capped (300 lines together); `readers_total` / `writers_total` count the distinct sources uncut. `caveats` lists what the counts miss: OmniScript, Integration Procedure and FlexCard field reads and writes are not edges on the field, so both totals can be short by them (check the DataRaptors they call).
 
 Readers/writers cover every `*_READS_FIELD` / `*_WRITES_FIELD` rel (Apex, Flow, LWC, OmniScript, IP, DataRaptor, ...). Profile/PermissionSet grants are hidden unless `include_grants: true`.
 
@@ -187,6 +190,8 @@ Readers/writers cover every `*_READS_FIELD` / `*_WRITES_FIELD` rel (Apex, Flow, 
 // unknown qname: summary "node not found: <qname>", data { found: false, qname, nodes: [], edges: [], reached: [], truncated: false },
 //                markdown suggests find_nodes { pattern: "*<name>*" }, follow_up_tools ["find_nodes"]
 ```
+
+Apex dispatch (SG-4): a `CALLS` edge with `inferred: true` follows from a call through an interface, abstract or virtual method and a concrete override (`dispatch`: `interface` | `abstract` | `virtual`, `viaCall`: the call as written); `dispatch: "inherited"` resolves a call on a subclass to the base-class method that declares it (not inferred). `OVERRIDES` links a subclass method to the base or interface method. Inner-class methods are `ApexMethod:Outer.Inner.name(n)`.
 
 Text output is a plain list of full qnames grouped by label, each with its min
 hop and the rel it was reached by (dangling edge endpoints are listed as

@@ -177,6 +177,15 @@ function literalArg(code: string, raw: string, span: { start: number; end: numbe
 // ---------------------------------------------------------------------------
 // Instance and same-class calls
 
+/** A type declared in the file (outer or inner) and the methods it declares. */
+export interface ApexClassDecl {
+  /** `Outer` or `Outer.Inner`. */
+  qname: string;
+  kind: "class" | "interface" | "enum";
+  /** Lower-cased method name -> declared name and arities. */
+  methods: Map<string, { name: string; arities: Set<number> }>;
+}
+
 export interface InstanceCallOpts {
   lookup: TypeLookup;
   scope: ClassRefScope;
@@ -189,6 +198,11 @@ export interface InstanceCallOpts {
   declared?: ReadonlyMap<string, { name: string; arities: ReadonlySet<number> }>;
   /** Fields of the enclosing classes, for `this.f.m(…)`. */
   fields?: VarDecl[];
+  /** The type (`Outer` or `Outer.Inner`) the code sits in. With `classes`, a
+   *  same-class or same-file call is qnamed under the type that declares it. */
+  selfClass?: string;
+  /** Every type of the file by lower-cased qualified name. */
+  classes?: ReadonlyMap<string, ApexClassDecl>;
 }
 
 const RECEIVER_CALL_RE = new RegExp(
@@ -222,12 +236,35 @@ export function emitInstanceCallEdges(
   }
   const self = opts.selfName;
   const declared = opts.declared ?? new Map();
+  const classes = opts.classes;
+  const selfClass = opts.selfClass ?? self;
+  /** The file's types from `selfClass` outward: `Outer.Line`, `Outer`. */
+  const scopeChain = (): string[] => {
+    const out: string[] = [];
+    for (let c = selfClass ?? ""; c; ) {
+      out.push(c);
+      const up = c.lastIndexOf(".");
+      c = up < 0 ? "" : c.slice(0, up);
+    }
+    return out;
+  };
+  /** A type name written in the code -> the file's qualified type, if it is one. */
+  const localType = (t: string): string | null => {
+    if (!classes) return null;
+    const written = t.replace(/\s+/g, "");
+    for (const p of scopeChain()) {
+      const hit = classes.get(`${p}.${written}`.toLowerCase());
+      if (hit) return hit.qname;
+    }
+    return classes.get(written.toLowerCase())?.qname ?? null;
+  };
   const emit = (cls: string, method: string, open: number, how: string, own: boolean) => {
     const arity = countCallArgs(code, open);
     let name = method;
     if (own) {
       // Same-file target: only a declared method, and only a declared arity.
-      const d = declared.get(method.toLowerCase());
+      const decls = classes?.get(cls.toLowerCase())?.methods ?? declared;
+      const d = decls.get(method.toLowerCase());
       if (!d || (arity != null && !d.arities.has(arity))) return;
       name = d.name;
     }
@@ -246,10 +283,22 @@ export function emitInstanceCallEdges(
     if (!t) return null;
     const segs = t.split(".");
     const head = segs[0] ?? "";
+    const local = localType(t);
+    if (local) return [local, true];
     if (self && head.toLowerCase() === self.toLowerCase()) return [self, true];
     if (segs.length > 1) return null; // another class's inner type, or a namespace
     if (self && opts.scope.localTypes.has(head.toLowerCase())) return [self, true];
     return isUserClassName(head, opts.scope) ? [head, false] : null;
+  };
+
+  /** The nearest enclosing type (inner first) that declares `method` with this arity. */
+  const declaringScope = (method: string, arity: number | null): string | null => {
+    if (!classes) return null;
+    for (const c of scopeChain()) {
+      const d = classes.get(c.toLowerCase())?.methods.get(method.toLowerCase());
+      if (d && (arity == null || d.arities.has(arity))) return c;
+    }
+    return null;
   };
 
   for (const m of code.matchAll(RECEIVER_CALL_RE)) {
@@ -259,7 +308,14 @@ export function emitInstanceCallEdges(
     const open = (m.index ?? 0) + m[0].length - 1;
     const lower = recv.toLowerCase();
     if (!viaThis && lower === "this") {
-      if (self) emit(self, method, open, "same-class", true);
+      if (self)
+        emit(
+          declaringScope(method, countCallArgs(code, open)) ?? self,
+          method,
+          open,
+          "same-class",
+          true,
+        );
       continue;
     }
     if (!viaThis && lower === "super") {
@@ -300,7 +356,8 @@ export function emitInstanceCallEdges(
       const name = m[1] ?? "";
       if (!declared.has(name.toLowerCase())) continue;
       if (isDeclarationAt(code, m.index ?? 0)) continue;
-      emit(self, name, (m.index ?? 0) + m[0].length - 1, "same-class", true);
+      const open = (m.index ?? 0) + m[0].length - 1;
+      emit(declaringScope(name, countCallArgs(code, open)) ?? self, name, open, "same-class", true);
     }
   }
 }

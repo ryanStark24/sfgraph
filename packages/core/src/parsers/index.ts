@@ -25,6 +25,11 @@ export {
   type ArityResolveResult,
 } from "./apex/arity-resolver.js";
 export {
+  resolveApexDispatch,
+  APEX_DISPATCH_RESOLVER,
+  type ApexDispatchResult,
+} from "./apex/dispatch-resolver.js";
+export {
   resolveFlowApexMethods,
   type FlowInvocableResolveResult,
 } from "./flow/invocable-resolver.js";

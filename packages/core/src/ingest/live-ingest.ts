@@ -239,6 +239,8 @@ export interface LiveIngestOpts {
    * `disableArityResolve`).
    */
   disableInterfaceRetarget?: boolean;
+  /** Skip the Apex dispatch pass (OVERRIDES, inherited and inferred virtual / interface CALLS). */
+  disableDispatchResolve?: boolean;
   /**
    * Skip the post-merge pass that moves a formula's second-hop field guess
    * onto the CustomField declaring that relationshipName (independent of
@@ -2239,6 +2241,23 @@ export async function liveIngest(opts: LiveIngestOpts): Promise<LiveIngestResult
         logger.warn("live-ingest: apex arity resolver failed", { err: (e as Error).message });
       }
       profiler.phase("resolver:arity", performance.now() - tPhase);
+    }
+
+    // Inheritance and dispatch: OVERRIDES, inherited calls, and inferred
+    // CALLS fan-out through EXTENDS / IMPLEMENTS. After arity (needs real
+    // `Class.m(n)` targets); re-derived whole each run, so delta needs no scope.
+    if (!opts.disableDispatchResolve) {
+      const tPhase = performance.now();
+      try {
+        const { resolveApexDispatch } = await import("../parsers/apex/dispatch-resolver.js");
+        const dr = resolveApexDispatch(graph, resolved.orgId, postCtx);
+        if (dr.overridesEmitted > 0 || dr.inferredCalls > 0 || dr.inheritedCalls > 0)
+          logger.info("live-ingest: apex dispatch resolver", { ...dr });
+      } catch (e) {
+        postFailures.push("apex dispatch resolver");
+        logger.warn("live-ingest: apex dispatch resolver failed", { err: (e as Error).message });
+      }
+      profiler.phase("resolver:dispatch", performance.now() - tPhase);
     }
 
     // A formula's second-hop field guess moves onto the CustomField that
