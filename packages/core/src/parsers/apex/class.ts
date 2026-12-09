@@ -1512,6 +1512,9 @@ export class ApexClassParser implements Parser<ApexClassInput> {
             m.name,
             m.returnType,
             m.params,
+            // The shared node's aggregate overload signatures: removing a sibling overload
+            // must change this node's hash so GraphStore.mergeNodes refreshes paramSignatures.
+            [...(sigsByQname.get(methodQname) ?? [])].sort(),
             m.modifiers,
             m.annotations,
             header.isTest,
