@@ -16,12 +16,11 @@
 
 ### Changed
 
-- **Inner classes are their own nodes**, `ApexClass:Outer.Inner` (`innerClass: true`), each with its own `EXTENDS` and `IMPLEMENTS`. Their methods are `ApexMethod:Outer.Inner.name(n)`, so two inner classes with the same method name no longer share one node. The opt-in AST parser mode is unchanged.
+- **Inner classes are their own nodes**, `ApexClass:Outer.Inner` (`innerClass: true`), each with its own `EXTENDS` and `IMPLEMENTS`. Their methods are `ApexMethod:Outer.Inner.name(n)`, so two inner classes with the same method name no longer share one node.
 - **OmniScript caveat covers reads too.** `analyze_field` has a structured `caveats` entry saying that OmniScript, Integration Procedure and FlexCard reads and writes are not counted. Before, the note only mentioned writes.
 
 ### Known limits
 
-- The opt-in AST parser mode does not qualify inner classes.
 - `Inner.staticM()` still resolves to an unqualified target.
 - The `trace_*` tools don't treat inferred edges specially.
 

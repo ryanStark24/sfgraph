@@ -210,15 +210,6 @@ function looksLikeSObject(t: string): boolean {
 
 const SOQL_FIELD_NAME_RE = /^[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*$/;
 
-/** Collect every method/constructor/declaration child of `classBody` so we
- *  can iterate them with their own scope. */
-function findMethodDecls(classDecl: Node): Node[] {
-  return findDescendants(classDecl, "MethodDeclarationContext");
-}
-function findConstructorDecls(classDecl: Node): Node[] {
-  return findDescendants(classDecl, "ConstructorDeclarationContext");
-}
-
 /** Per-method extraction. */
 interface MethodContext {
   qname: string;
@@ -592,16 +583,39 @@ export function extractFromAst(tree: unknown, opts: AstExtractorOpts): AstExtrac
   const relationshipPaths = new Map<string, ApexRelationshipPath[]>();
   const root = tree as Node;
 
-  const classDecls = findDescendants(root, "ClassDeclarationContext");
-  for (const cd of classDecls) {
-    const id = nodeText((cd as any).id?.()).trim();
-    // Only walk the outermost class with name matching effectiveName, plus
-    // any inner classes (their methods belong to the outer qname here — we
-    // attribute them all to the outer class for v1 simplicity).
-    if (!id) continue;
-    extractClassRelations(cd, opts.classQname, opts.ctx, edges);
+  // Each class is walked with its own qualified name (`Outer`, `Outer.Inner`)
+  // and only its own methods, so an inner method's edges start from
+  // `ApexMethod:Outer.Inner.foo(n)`, the node the regex pass creates.
+  const classes: { cd: Node; path: string }[] = [];
+  const collect = (n: Node, path: string): void => {
+    let here = path;
+    if (ruleName(n) === "ClassDeclarationContext") {
+      const id = nodeText((n as any).id?.()).trim();
+      if (id) {
+        here = path ? `${path}.${id}` : opts.effectiveName;
+        classes.push({ cd: n, path: here });
+      }
+    }
+    const c = getChildCount(n);
+    for (let i = 0; i < c; i++) {
+      const ch = getChild(n, i);
+      if (ch) collect(ch, here);
+    }
+  };
+  collect(root, "");
+  const ownDecls = (cd: Node, rule: string): Node[] =>
+    findOwnDescendants(cd, rule, new Set(["ClassDeclarationContext"]));
+  for (const { cd, path } of classes) {
+    const classQname =
+      path === opts.effectiveName
+        ? opts.classQname
+        : `${opts.classQname}${path.slice(opts.effectiveName.length)}`;
+    extractClassRelations(cd, classQname, opts.ctx, edges);
 
-    const methodDecls = [...findMethodDecls(cd), ...findConstructorDecls(cd)];
+    const methodDecls = [
+      ...ownDecls(cd, "MethodDeclarationContext"),
+      ...ownDecls(cd, "ConstructorDeclarationContext"),
+    ];
     for (const md of methodDecls) {
       const methodName = nodeText((md as any).id?.()).trim();
       const formalParams = (md as any).formalParameters?.();
@@ -610,7 +624,7 @@ export function extractFromAst(tree: unknown, opts: AstExtractorOpts): AstExtrac
         : 0;
       if (!methodName) continue;
       methodArities.set(methodName, arity);
-      const qname = paramQname(opts.effectiveName, methodName, arity);
+      const qname = paramQname(path, methodName, arity);
       const scope: MethodContext = { qname, vars: new Map() };
       indexLocalsAndParams(md, scope);
       const paths = relationshipPaths.get(qname) ?? [];
