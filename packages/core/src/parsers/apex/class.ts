@@ -43,6 +43,9 @@ import {
 } from "./name-refs.js";
 import { emitPageRefEdges } from "./page-refs.js";
 import { signatureKey } from "./signature.js";
+
+/** Apex names are case-insensitive (GraphStore stores qnames COLLATE NOCASE): key overloads lower-cased. */
+const overloadKey = (qname: string): string => qname.toLowerCase();
 import { blankBracketGroups, findInlineQueries, soqlFieldRefs } from "./soql-fields.js";
 import { detectSoqlInjection } from "./soql-injection.js";
 import {
@@ -1448,9 +1451,17 @@ export class ApexClassParser implements Parser<ApexClassInput> {
     // carries all their signatures (the dispatch resolver compares these).
     const sigsByQname = new Map<string, Set<string>>();
     for (const m of methods) {
-      const q = `ApexMethod:${ownerOf(m.startIdx)}.${m.name}(${m.params.length})`;
+      const q = overloadKey(`ApexMethod:${ownerOf(m.startIdx)}.${m.name}(${m.params.length})`);
       const set = sigsByQname.get(q) ?? new Set<string>();
       set.add(signatureKey(m.params, ctx.namespace));
+      sigsByQname.set(q, set);
+    }
+    // Bodiless siblings (interface/abstract) share the node too, so they count toward its
+    // aggregate signatures (and hash) whichever declaration produced the node.
+    for (const d of bodiless) {
+      const q = overloadKey(`ApexMethod:${d.owner.qname}.${d.name}(${d.params.length})`);
+      const set = sigsByQname.get(q) ?? new Set<string>();
+      set.add(signatureKey(d.params, ctx.namespace));
       sigsByQname.set(q, set);
     }
     for (const m of methods) {
@@ -1485,7 +1496,7 @@ export class ApexClassParser implements Parser<ApexClassInput> {
         {
           name: m.name,
           arity: m.params.length,
-          paramSignatures: [...(sigsByQname.get(methodQname) ?? [])].sort(),
+          paramSignatures: [...(sigsByQname.get(overloadKey(methodQname)) ?? [])].sort(),
           returnType: m.returnType,
           modifiers: m.modifiers,
           annotations: m.annotations,
@@ -1514,7 +1525,7 @@ export class ApexClassParser implements Parser<ApexClassInput> {
             m.params,
             // The shared node's aggregate overload signatures: removing a sibling overload
             // must change this node's hash so GraphStore.mergeNodes refreshes paramSignatures.
-            [...(sigsByQname.get(methodQname) ?? [])].sort(),
+            [...(sigsByQname.get(overloadKey(methodQname)) ?? [])].sort(),
             m.modifiers,
             m.annotations,
             header.isTest,
@@ -1525,7 +1536,7 @@ export class ApexClassParser implements Parser<ApexClassInput> {
         ),
       );
       nodes.push(methodNode);
-      methodNodes.set(methodQname, methodNode);
+      methodNodes.set(overloadKey(methodQname), methodNode);
       edges.push(makeEdge(ctx, ownerQname, REL_TYPES.CONTAINS_METHOD, methodQname));
 
       // Snippet: the raw method body keyed on the method's qname. startLine is
@@ -1703,7 +1714,7 @@ export class ApexClassParser implements Parser<ApexClassInput> {
     // a real method that implementers and overrides can point at.
     for (const decl of bodiless) {
       const qn = `ApexMethod:${decl.owner.qname}.${decl.name}(${decl.params.length})`;
-      const existing = methodNodes.get(qn);
+      const existing = methodNodes.get(overloadKey(qn));
       if (existing) {
         const sigs = existing.attributes.paramSignatures;
         const sig = signatureKey(decl.params, ctx.namespace);
@@ -1718,7 +1729,7 @@ export class ApexClassParser implements Parser<ApexClassInput> {
         {
           name: decl.name,
           arity: decl.params.length,
-          paramSignatures: [signatureKey(decl.params, ctx.namespace)],
+          paramSignatures: [...(sigsByQname.get(overloadKey(qn)) ?? [])].sort(),
           returnType: decl.returnType,
           modifiers: decl.modifiers,
           annotations: [],
@@ -1736,11 +1747,12 @@ export class ApexClassParser implements Parser<ApexClassInput> {
             decl.returnType,
             decl.params,
             decl.modifiers,
+            [...(sigsByQname.get(overloadKey(qn)) ?? [])].sort(),
           ])}`,
         ),
       );
       nodes.push(node);
-      methodNodes.set(qn, node);
+      methodNodes.set(overloadKey(qn), node);
       edges.push(
         makeEdge(ctx, typeQname(decl.owner.qname, decl.owner.kind), REL_TYPES.CONTAINS_METHOD, qn),
       );
@@ -1857,7 +1869,8 @@ export class ApexClassParser implements Parser<ApexClassInput> {
           // "both" keeps the regex paths (regex is authoritative there).
           for (const [qn, paths] of extraction.relationshipPaths) {
             const target =
-              methodNodes.get(qn) ?? nodes.find((n) => String(n.qualifiedName) === classQname);
+              methodNodes.get(overloadKey(qn)) ??
+              nodes.find((n) => String(n.qualifiedName) === classQname);
             if (target) setRelationshipPaths(target, paths);
           }
         }

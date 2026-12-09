@@ -543,15 +543,17 @@ function extractClassRelations(
   classQname: string,
   ctx: ParseContext,
   edges: EdgeFact[],
+  // Resolves a parent name the way class.ts `resolveSuper` does: a sibling or enclosing
+  // inner type of this file is qualified; anything else is global.
+  resolveParent: (name: string, wantInterface: boolean) => string = (n, i) =>
+    `${i ? "ApexInterface" : "ApexClass"}:${stripNs(n, ctx.namespace)}`,
 ): void {
   // The ClassDeclaration may have `extends typeRef` and `implements typeList`.
   const extendsRef = (classDecl as any).typeRef?.();
   if (extendsRef) {
     const name = bareType(nodeText(extendsRef));
     if (name && /^[A-Z]/.test(name)) {
-      edges.push(
-        makeEdge(ctx, classQname, REL_TYPES.EXTENDS, `ApexClass:${stripNs(name, ctx.namespace)}`),
-      );
+      edges.push(makeEdge(ctx, classQname, REL_TYPES.EXTENDS, resolveParent(name, false)));
     }
   }
   const implList = (classDecl as any).typeList?.();
@@ -559,14 +561,7 @@ function extractClassRelations(
     for (const tr of findDescendants(implList, "TypeRefContext")) {
       const name = bareType(nodeText(tr));
       if (name && /^[A-Z]/.test(name)) {
-        edges.push(
-          makeEdge(
-            ctx,
-            classQname,
-            REL_TYPES.IMPLEMENTS,
-            `ApexInterface:${stripNs(name, ctx.namespace)}`,
-          ),
-        );
+        edges.push(makeEdge(ctx, classQname, REL_TYPES.IMPLEMENTS, resolveParent(name, true)));
       }
     }
   }
@@ -587,13 +582,24 @@ export function extractFromAst(tree: unknown, opts: AstExtractorOpts): AstExtrac
   // and only its own methods, so an inner method's edges start from
   // `ApexMethod:Outer.Inner.foo(n)`, the node the regex pass creates.
   const classes: { cd: Node; path: string }[] = [];
+  // Every class/interface declared in this file, by lower-cased dotted path (Apex names are
+  // case-insensitive), for resolving a sibling or enclosing inner parent.
+  const declaredTypes = new Map<string, { path: string; kind: "class" | "interface" }>();
   const collect = (n: Node, path: string): void => {
     let here = path;
+    if (ruleName(n) === "InterfaceDeclarationContext") {
+      const iid = nodeText((n as any).id?.()).trim();
+      if (iid) {
+        const ip = path ? `${path}.${iid}` : opts.effectiveName;
+        declaredTypes.set(ip.toLowerCase(), { path: ip, kind: "interface" });
+      }
+    }
     if (ruleName(n) === "ClassDeclarationContext") {
       const id = nodeText((n as any).id?.()).trim();
       if (id) {
         here = path ? `${path}.${id}` : opts.effectiveName;
         classes.push({ cd: n, path: here });
+        declaredTypes.set(here.toLowerCase(), { path: here, kind: "class" });
       }
     }
     const c = getChildCount(n);
@@ -610,7 +616,22 @@ export function extractFromAst(tree: unknown, opts: AstExtractorOpts): AstExtrac
       path === opts.effectiveName
         ? opts.classQname
         : `${opts.classQname}${path.slice(opts.effectiveName.length)}`;
-    extractClassRelations(cd, classQname, opts.ctx, edges);
+    const qualify = (p: string): string =>
+      `${opts.classQname}${p.slice(opts.effectiveName.length)}`;
+    const resolveParent = (name: string, wantInterface: boolean): string => {
+      const up0 = path.lastIndexOf(".");
+      for (let p: string | null = up0 < 0 ? null : path.slice(0, up0); p !== null; ) {
+        const hit = declaredTypes.get(`${p}.${name}`.toLowerCase());
+        if (hit)
+          return `${hit.kind === "interface" ? "ApexInterface" : "ApexClass"}:${qualify(hit.path).replace(/^Apex(Class|Interface):/, "")}`;
+        const up = p.lastIndexOf(".");
+        p = up < 0 ? null : p.slice(0, up);
+      }
+      if (name.toLowerCase() === opts.effectiveName.toLowerCase())
+        return `${wantInterface ? "ApexInterface" : "ApexClass"}:${qualify(opts.effectiveName).replace(/^Apex(Class|Interface):/, "")}`;
+      return `${wantInterface ? "ApexInterface" : "ApexClass"}:${stripNs(name, opts.ctx.namespace)}`;
+    };
+    extractClassRelations(cd, classQname, opts.ctx, edges, resolveParent);
 
     const methodDecls = [
       ...ownDecls(cd, "MethodDeclarationContext"),

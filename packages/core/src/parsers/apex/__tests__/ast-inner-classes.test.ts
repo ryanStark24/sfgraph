@@ -40,4 +40,24 @@ describe("AST parser mode: inner classes", () => {
     expect(bySrc("ApexMethod:Outer.top(0)")).toContain("ApexMethod:Helper.run(1)");
     expect(calls.some((e) => e.srcQualifiedName === "ApexMethod:Outer.go(0)")).toBe(false);
   });
+
+  for (const mode of ["ast", "both"]) {
+    it(`resolves a sibling inner parent to the qualified inner class (${mode})`, async () => {
+      process.env.SFGRAPH_APEX_PARSER = mode;
+      const r = (await new ApexClassParser().parse(
+        {
+          className: "Outer",
+          body: "public class Outer { public virtual class Base {} public class Child extends Base {} }",
+        },
+        makeTestCtx(),
+      )) as unknown as {
+        edges: Array<{ relType: string; srcQualifiedName: string; dstQualifiedName: string }>;
+      };
+      const ext = r.edges
+        .filter((e) => e.relType === "EXTENDS" && e.srcQualifiedName === "ApexClass:Outer.Child")
+        .map((e) => e.dstQualifiedName);
+      // The regex pass emits the same edge too; the store merges duplicates. Never the global Base.
+      expect([...new Set(ext)]).toEqual(["ApexClass:Outer.Base"]);
+    });
+  }
 });
