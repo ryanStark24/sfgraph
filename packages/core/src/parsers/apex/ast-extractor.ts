@@ -210,15 +210,6 @@ function looksLikeSObject(t: string): boolean {
 
 const SOQL_FIELD_NAME_RE = /^[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*$/;
 
-/** Collect every method/constructor/declaration child of `classBody` so we
- *  can iterate them with their own scope. */
-function findMethodDecls(classDecl: Node): Node[] {
-  return findDescendants(classDecl, "MethodDeclarationContext");
-}
-function findConstructorDecls(classDecl: Node): Node[] {
-  return findDescendants(classDecl, "ConstructorDeclarationContext");
-}
-
 /** Per-method extraction. */
 interface MethodContext {
   qname: string;
@@ -552,15 +543,17 @@ function extractClassRelations(
   classQname: string,
   ctx: ParseContext,
   edges: EdgeFact[],
+  // Resolves a parent name the way class.ts `resolveSuper` does: a sibling or enclosing
+  // inner type of this file is qualified; anything else is global.
+  resolveParent: (name: string, wantInterface: boolean) => string = (n, i) =>
+    `${i ? "ApexInterface" : "ApexClass"}:${stripNs(n, ctx.namespace)}`,
 ): void {
   // The ClassDeclaration may have `extends typeRef` and `implements typeList`.
   const extendsRef = (classDecl as any).typeRef?.();
   if (extendsRef) {
     const name = bareType(nodeText(extendsRef));
     if (name && /^[A-Z]/.test(name)) {
-      edges.push(
-        makeEdge(ctx, classQname, REL_TYPES.EXTENDS, `ApexClass:${stripNs(name, ctx.namespace)}`),
-      );
+      edges.push(makeEdge(ctx, classQname, REL_TYPES.EXTENDS, resolveParent(name, false)));
     }
   }
   const implList = (classDecl as any).typeList?.();
@@ -568,14 +561,7 @@ function extractClassRelations(
     for (const tr of findDescendants(implList, "TypeRefContext")) {
       const name = bareType(nodeText(tr));
       if (name && /^[A-Z]/.test(name)) {
-        edges.push(
-          makeEdge(
-            ctx,
-            classQname,
-            REL_TYPES.IMPLEMENTS,
-            `ApexInterface:${stripNs(name, ctx.namespace)}`,
-          ),
-        );
+        edges.push(makeEdge(ctx, classQname, REL_TYPES.IMPLEMENTS, resolveParent(name, true)));
       }
     }
   }
@@ -592,16 +578,65 @@ export function extractFromAst(tree: unknown, opts: AstExtractorOpts): AstExtrac
   const relationshipPaths = new Map<string, ApexRelationshipPath[]>();
   const root = tree as Node;
 
-  const classDecls = findDescendants(root, "ClassDeclarationContext");
-  for (const cd of classDecls) {
-    const id = nodeText((cd as any).id?.()).trim();
-    // Only walk the outermost class with name matching effectiveName, plus
-    // any inner classes (their methods belong to the outer qname here — we
-    // attribute them all to the outer class for v1 simplicity).
-    if (!id) continue;
-    extractClassRelations(cd, opts.classQname, opts.ctx, edges);
+  // Each class is walked with its own qualified name (`Outer`, `Outer.Inner`)
+  // and only its own methods, so an inner method's edges start from
+  // `ApexMethod:Outer.Inner.foo(n)`, the node the regex pass creates.
+  const classes: { cd: Node; path: string }[] = [];
+  // Every class/interface declared in this file, by lower-cased dotted path (Apex names are
+  // case-insensitive), for resolving a sibling or enclosing inner parent.
+  const declaredTypes = new Map<string, { path: string; kind: "class" | "interface" }>();
+  const collect = (n: Node, path: string): void => {
+    let here = path;
+    if (ruleName(n) === "InterfaceDeclarationContext") {
+      const iid = nodeText((n as any).id?.()).trim();
+      if (iid) {
+        const ip = path ? `${path}.${iid}` : opts.effectiveName;
+        declaredTypes.set(ip.toLowerCase(), { path: ip, kind: "interface" });
+      }
+    }
+    if (ruleName(n) === "ClassDeclarationContext") {
+      const id = nodeText((n as any).id?.()).trim();
+      if (id) {
+        here = path ? `${path}.${id}` : opts.effectiveName;
+        classes.push({ cd: n, path: here });
+        declaredTypes.set(here.toLowerCase(), { path: here, kind: "class" });
+      }
+    }
+    const c = getChildCount(n);
+    for (let i = 0; i < c; i++) {
+      const ch = getChild(n, i);
+      if (ch) collect(ch, here);
+    }
+  };
+  collect(root, "");
+  const ownDecls = (cd: Node, rule: string): Node[] =>
+    findOwnDescendants(cd, rule, new Set(["ClassDeclarationContext"]));
+  for (const { cd, path } of classes) {
+    const classQname =
+      path === opts.effectiveName
+        ? opts.classQname
+        : `${opts.classQname}${path.slice(opts.effectiveName.length)}`;
+    const qualify = (p: string): string =>
+      `${opts.classQname}${p.slice(opts.effectiveName.length)}`;
+    const resolveParent = (name: string, wantInterface: boolean): string => {
+      const up0 = path.lastIndexOf(".");
+      for (let p: string | null = up0 < 0 ? null : path.slice(0, up0); p !== null; ) {
+        const hit = declaredTypes.get(`${p}.${name}`.toLowerCase());
+        if (hit)
+          return `${hit.kind === "interface" ? "ApexInterface" : "ApexClass"}:${qualify(hit.path).replace(/^Apex(Class|Interface):/, "")}`;
+        const up = p.lastIndexOf(".");
+        p = up < 0 ? null : p.slice(0, up);
+      }
+      if (name.toLowerCase() === opts.effectiveName.toLowerCase())
+        return `${wantInterface ? "ApexInterface" : "ApexClass"}:${qualify(opts.effectiveName).replace(/^Apex(Class|Interface):/, "")}`;
+      return `${wantInterface ? "ApexInterface" : "ApexClass"}:${stripNs(name, opts.ctx.namespace)}`;
+    };
+    extractClassRelations(cd, classQname, opts.ctx, edges, resolveParent);
 
-    const methodDecls = [...findMethodDecls(cd), ...findConstructorDecls(cd)];
+    const methodDecls = [
+      ...ownDecls(cd, "MethodDeclarationContext"),
+      ...ownDecls(cd, "ConstructorDeclarationContext"),
+    ];
     for (const md of methodDecls) {
       const methodName = nodeText((md as any).id?.()).trim();
       const formalParams = (md as any).formalParameters?.();
@@ -610,7 +645,7 @@ export function extractFromAst(tree: unknown, opts: AstExtractorOpts): AstExtrac
         : 0;
       if (!methodName) continue;
       methodArities.set(methodName, arity);
-      const qname = paramQname(opts.effectiveName, methodName, arity);
+      const qname = paramQname(path, methodName, arity);
       const scope: MethodContext = { qname, vars: new Map() };
       indexLocalsAndParams(md, scope);
       const paths = relationshipPaths.get(qname) ?? [];

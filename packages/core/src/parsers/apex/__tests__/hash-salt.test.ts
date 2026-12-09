@@ -18,4 +18,40 @@ describe("Apex node hash salt", () => {
     expect(cls).toBeDefined();
     expect(String(cls?.sourceHash)).not.toBe(raw(body));
   });
+  it("changes a shared overload node's hash and paramSignatures when a sibling overload is removed", async () => {
+    const parse = async (body: string) => {
+      const r = await new ApexClassParser().parse({ className: "Foo", body }, makeTestCtx());
+      return r.nodes.find((n) => n.qualifiedName === "ApexMethod:Foo.run(1)");
+    };
+    const both = await parse(
+      "public class Foo { public void run(String a) { } public void run(Id a) { } }",
+    );
+    const one = await parse("public class Foo { public void run(String a) { } }");
+    expect(both?.attributes.paramSignatures).toHaveLength(2);
+    expect(one?.attributes.paramSignatures).toHaveLength(1);
+    expect(one?.sourceHash).not.toBe(both?.sourceHash);
+  });
+  it("merges same-arity overloads whose names differ only by case", async () => {
+    const r = await new ApexClassParser().parse(
+      {
+        className: "Foo",
+        body: "public class Foo { public void run(String a) { } public void RUN(Id a) { } }",
+      },
+      makeTestCtx(),
+    );
+    const n = r.nodes.filter((x) => x.label === "ApexMethod");
+    expect(n.length).toBeGreaterThan(0);
+    for (const m of n) expect(m.attributes.paramSignatures).toHaveLength(2);
+  });
+  it("hashes aggregate signatures of bodiless same-arity overloads", async () => {
+    const parse = async (body: string) => {
+      const r = await new ApexClassParser().parse({ className: "IFoo", body }, makeTestCtx());
+      return r.nodes.find((n) => n.qualifiedName === "ApexMethod:IFoo.run(1)");
+    };
+    const both = await parse("public interface IFoo { void run(String a); void run(Id a); }");
+    const one = await parse("public interface IFoo { void run(String a); }");
+    expect(both?.attributes.paramSignatures).toHaveLength(2);
+    expect(one?.attributes.paramSignatures).toHaveLength(1);
+    expect(one?.sourceHash).not.toBe(both?.sourceHash);
+  });
 });

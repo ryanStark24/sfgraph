@@ -42,8 +42,9 @@ export const OBJECT_NODE_HASH_SALT = "custom-object-attrs:v2";
  * v11: `apexFieldNameLiterals` (custom field names passed as text).
  * v13: new edges only (instance calls, DML objects, labels, forName, TYPEOF, ...): `--delta` re-parses.
  * v14: `soqlInjection` on methods and triggers.
+ * v15: `paramSignatures` on methods (overload-aware dispatch); qualified `Outer.Inner` receivers.
  */
-export const APEX_NODE_HASH_SALT = "apex-attrs:v14";
+export const APEX_NODE_HASH_SALT = "apex-attrs:v15";
 
 // vlocity/data-raptor.ts
 /**

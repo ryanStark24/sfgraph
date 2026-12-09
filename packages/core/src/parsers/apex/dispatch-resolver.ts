@@ -13,7 +13,10 @@ import { pruneStaleResolverEdges } from "../resolver-prune.js";
  * inside a base class, `new Sub().run()` where `run` is inherited) and
  * `EXTENDS` / `IMPLEMENTS` edges; nothing joins them, so "who calls this
  * override" found nobody. From those edges and the `ApexMethod` nodes, matched
- * by method name and arity:
+ * by method name and arity, then by parameter types when both declarations carry
+ * them (`paramSignatures`: `Base.run(String)` and `Child.run(Id)` are different
+ * overloads and are not linked). A side with no recorded parameter types falls
+ * back to name + arity and the edge is flagged `signatureUnverified: true`:
  *
  *  1. `OVERRIDES` subclass method -> the nearest base-class / interface method it
  *     overrides (`matchedBy: "name-arity"`, `overrideKeyword` says whether the
@@ -132,16 +135,35 @@ export function resolveApexDispatch(
     }
     return out;
   };
+  /** Declared parameter signatures of a method node (undefined when the node does not say). */
+  const sigsOf = (n: NodeFact | undefined): Set<string> | undefined => {
+    const a = n?.attributes.paramSignatures;
+    return Array.isArray(a) && a.length > 0 ? new Set(a.map(String)) : undefined;
+  };
+  /** "no" = both sides state their parameter types and share none; "unknown" = a side is silent. */
+  const sigMatch = (a: NodeFact | undefined, b: NodeFact | undefined): "yes" | "no" | "unknown" => {
+    const sa = sigsOf(a);
+    const sb = sigsOf(b);
+    if (!sa || !sb) return "unknown";
+    for (const x of sa) if (sb.has(x)) return "yes";
+    return "no";
+  };
   const definer = (cls: string, key: string) => {
     const hit = methods.get(cls)?.get(key);
     return hit && !isStatic(hit) && !isPrivate(hit) ? hit : undefined;
   };
   /** Nearest ancestors of `cls` that declare `key` (a branch ends at its first definer). */
-  const nearestDefiners = (cls: string, key: string): NodeFact[] => {
+  const nearestDefiners = (cls: string, key: string, like?: NodeFact): NodeFact[] => {
     const out: NodeFact[] = [];
-    for (const a of closure(cls, parents, (c) => methods.get(c)?.has(key) === true)) {
+    // With `like`, a same-name same-arity method whose parameter types differ is a different
+    // overload: it neither counts nor ends the branch.
+    const takes = (c: string) => {
+      const hit = methods.get(c)?.get(key);
+      return hit !== undefined && (!like || sigMatch(like, hit) !== "no");
+    };
+    for (const a of closure(cls, parents, takes)) {
       const hit = definer(a, key);
-      if (hit && methods.get(a)?.has(key)) out.push(hit);
+      if (hit && methods.get(a)?.has(key) && takes(a)) out.push(hit);
     }
     return out;
   };
@@ -178,7 +200,7 @@ export function resolveApexDispatch(
   if (hasHierarchy) {
     for (const { cls, key, node } of methodsList) {
       if (!parents.has(cls) || isStatic(node) || isPrivate(node)) continue;
-      for (const base of nearestDefiners(cls, key)) {
+      for (const base of nearestDefiners(cls, key, node)) {
         const mods = Array.isArray(node.attributes.modifiers)
           ? (node.attributes.modifiers as unknown[]).map((m) => lc(String(m)))
           : [];
@@ -186,6 +208,7 @@ export function resolveApexDispatch(
           add(REL_TYPES.OVERRIDES, String(node.qualifiedName), String(base.qualifiedName), {
             matchedBy: "name-arity",
             overrideKeyword: mods.includes("override"),
+            ...(sigMatch(node, base) === "unknown" ? { signatureUnverified: true } : {}),
           })
         )
           result.overridesEmitted += 1;
@@ -235,6 +258,8 @@ export function resolveApexDispatch(
         const target = definer(d, key);
         if (!target || !methods.get(d)?.has(key) || target.attributes.abstract === true) continue;
         if (interfaces.has(d)) continue;
+        const sm = sigMatch(base, target);
+        if (sm === "no") continue;
         if (n >= MAX_FANOUT) {
           capped = true;
           break;
@@ -250,6 +275,7 @@ export function resolveApexDispatch(
               dispatch,
               viaCall: String(e.dstQualifiedName),
               arity: Number(m[3]),
+              ...(sm === "unknown" ? { signatureUnverified: true } : {}),
               ...(display.has(cls) ? { receiverType: display.get(cls) } : {}),
             },
             e,

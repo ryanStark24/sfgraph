@@ -6,21 +6,21 @@
 
 ### Added
 
-- **Apex dispatch and overrides.** A new post-merge pass, `apex-dispatch-resolver`, does four things (`disableDispatchResolve` turns it off):
+- **Apex dispatch and overrides.** A new post-merge pass, `apex-dispatch-resolver`, does these things (`disableDispatchResolve` turns it off):
   - It adds `OVERRIDES` edges from a subclass method to the base or interface method it overrides.
   - It resolves inherited calls, so `new Sub().run()` where `run` lives on the base points at the base method.
   - A call through an interface, abstract or virtual method also gets a `CALLS` edge to every concrete override in a descendant. These edges are flagged `inferred: true` and carry `dispatch` and `viaCall`. There are at most 100 per call, and `fanOutCapped` marks a cut list.
   - Interface and `abstract` method declarations are now `ApexMethod` nodes (`abstract: true`).
+  - Overloads of the same arity are told apart by parameter types (case-insensitive, `Id` and `String` differ), so `Base.run(String)` and `Child.run(Id)` are not linked. A method with no recorded types falls back to name and arity and its edge is flagged `signatureUnverified: true`.
 - **Field totals.** `analyze_field` now returns `readers_total` and `writers_total` (distinct sources, uncut) and `readers_truncated` / `writers_truncated` beside the capped lists.
 
 ### Changed
 
-- **Inner classes are their own nodes**, `ApexClass:Outer.Inner` (`innerClass: true`), each with its own `EXTENDS` and `IMPLEMENTS`. Their methods are `ApexMethod:Outer.Inner.name(n)`, so two inner classes with the same method name no longer share one node. The opt-in AST parser mode is unchanged.
+- **Inner classes are their own nodes**, `ApexClass:Outer.Inner` (`innerClass: true`), each with its own `EXTENDS` and `IMPLEMENTS`. Their methods are `ApexMethod:Outer.Inner.name(n)`, so two inner classes with the same method name no longer share one node.
 - **OmniScript caveat covers reads too.** `analyze_field` has a structured `caveats` entry saying that OmniScript, Integration Procedure and FlexCard reads and writes are not counted. Before, the note only mentioned writes.
 
 ### Known limits
 
-- The opt-in AST parser mode does not qualify inner classes.
 - `Inner.staticM()` still resolves to an unqualified target.
 - The `trace_*` tools don't treat inferred edges specially.
 
