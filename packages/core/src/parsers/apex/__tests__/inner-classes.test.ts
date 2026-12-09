@@ -125,3 +125,49 @@ describe("abstract and interface declarations", () => {
     expect(names(i, "ApexMethod")).toEqual(["ApexMethod:Svc.count(1)", "ApexMethod:Svc.run(0)"]);
   });
 });
+
+describe("inner classes across files", () => {
+  const callsFrom = (r: Awaited<ReturnType<typeof parse>>, src: string) =>
+    r.edges
+      .filter((e) => e.relType === "CALLS" && e.srcQualifiedName === src)
+      .map((e) => String(e.dstQualifiedName))
+      .sort();
+
+  it("a caller in another file reaches Outer.Inner.m via new and via a typed receiver", async () => {
+    const owner = await parse(
+      "OrderService",
+      "public class OrderService { public class Line { public Integer total() { return 1; } } }",
+    );
+    expect(names(owner, "ApexMethod")).toContain("ApexMethod:OrderService.Line.total(0)");
+    const caller = await parse(
+      "Checkout",
+      `public class Checkout {
+        public Integer viaNew() { return new OrderService.Line().total(); }
+        public Integer viaVar(OrderService.Line l) { return l.total(); }
+      }`,
+    );
+    expect(callsFrom(caller, "ApexMethod:Checkout.viaNew(0)")).toEqual([
+      "ApexMethod:OrderService.Line.total(0)",
+    ]);
+    expect(callsFrom(caller, "ApexMethod:Checkout.viaVar(1)")).toEqual([
+      "ApexMethod:OrderService.Line.total(0)",
+    ]);
+  });
+
+  it("does not link a same-named inner of another outer, or a platform namespace type", async () => {
+    const caller = await parse(
+      "Checkout",
+      `public class Checkout {
+        public Integer a(Other.Line l) { return l.total(); }
+        public void b(Schema.DescribeSObjectResult d) { d.getName(); }
+      }`,
+    );
+    expect(callsFrom(caller, "ApexMethod:Checkout.a(1)")).toEqual([
+      "ApexMethod:Other.Line.total(0)",
+    ]);
+    expect(callsFrom(caller, "ApexMethod:Checkout.a(1)")).not.toContain(
+      "ApexMethod:OrderService.Line.total(0)",
+    );
+    expect(callsFrom(caller, "ApexMethod:Checkout.b(1)")).toEqual([]);
+  });
+});

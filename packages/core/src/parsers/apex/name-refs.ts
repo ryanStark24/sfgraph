@@ -286,7 +286,14 @@ export function emitInstanceCallEdges(
     const local = localType(t);
     if (local) return [local, true];
     if (self && head.toLowerCase() === self.toLowerCase()) return [self, true];
-    if (segs.length > 1) return null; // another class's inner type, or a namespace
+    if (segs.length > 1) {
+      // `Outer.Inner` declared in another file: the written qualified name is the exact
+      // method owner (`ApexMethod:Outer.Inner.m(n)`), so a same-named inner of another outer
+      // is never matched. A platform / managed namespace or sObject head is not a class.
+      return segs.every((x) => /^[A-Za-z_]\w*$/.test(x)) && isUserClassName(head, opts.scope)
+        ? [segs.join("."), false]
+        : null;
+    }
     if (self && opts.scope.localTypes.has(head.toLowerCase())) return [self, true];
     return isUserClassName(head, opts.scope) ? [head, false] : null;
   };

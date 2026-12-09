@@ -20,6 +20,9 @@
       "attributes": {
         "name": "getAccountById",
         "arity": 1,
+        "paramSignatures": [
+          "id"
+        ],
         "returnType": "Account",
         "modifiers": [
           "public",
@@ -42,6 +45,9 @@
       "attributes": {
         "name": "pingExternal",
         "arity": 0,
+        "paramSignatures": [
+          ""
+        ],
         "returnType": "String",
         "modifiers": [
           "public",
@@ -64,6 +70,9 @@
       "attributes": {
         "name": "updateAccountStatus",
         "arity": 2,
+        "paramSignatures": [
+          "id,string"
+        ],
         "returnType": "void",
         "modifiers": [
           "public",

@@ -42,6 +42,7 @@ import {
   recordTypeAt,
 } from "./name-refs.js";
 import { emitPageRefEdges } from "./page-refs.js";
+import { signatureKey } from "./signature.js";
 import { blankBracketGroups, findInlineQueries, soqlFieldRefs } from "./soql-fields.js";
 import { detectSoqlInjection } from "./soql-injection.js";
 import {
@@ -1443,6 +1444,15 @@ export class ApexClassParser implements Parser<ApexClassInput> {
     const classPaths: ApexRelationshipPath[] = [];
     const classChildren: ApexChildRelationship[] = [];
     const declRanges: Array<{ text: string; start: number }> = [];
+    // Every same-arity overload of a class shares one `Class.m(n)` node, so the node
+    // carries all their signatures (the dispatch resolver compares these).
+    const sigsByQname = new Map<string, Set<string>>();
+    for (const m of methods) {
+      const q = `ApexMethod:${ownerOf(m.startIdx)}.${m.name}(${m.params.length})`;
+      const set = sigsByQname.get(q) ?? new Set<string>();
+      set.add(signatureKey(m.params, ctx.namespace));
+      sigsByQname.set(q, set);
+    }
     for (const m of methods) {
       const methodEdgeStart = edges.length;
       const owner = ownerOf(m.startIdx);
@@ -1475,6 +1485,7 @@ export class ApexClassParser implements Parser<ApexClassInput> {
         {
           name: m.name,
           arity: m.params.length,
+          paramSignatures: [...(sigsByQname.get(methodQname) ?? [])].sort(),
           returnType: m.returnType,
           modifiers: m.modifiers,
           annotations: m.annotations,
@@ -1689,7 +1700,14 @@ export class ApexClassParser implements Parser<ApexClassInput> {
     // a real method that implementers and overrides can point at.
     for (const decl of bodiless) {
       const qn = `ApexMethod:${decl.owner.qname}.${decl.name}(${decl.params.length})`;
-      if (methodNodes.has(qn)) continue;
+      const existing = methodNodes.get(qn);
+      if (existing) {
+        const sigs = existing.attributes.paramSignatures;
+        const sig = signatureKey(decl.params, ctx.namespace);
+        if (Array.isArray(sigs) && !sigs.includes(sig))
+          (existing.attributes as Record<string, unknown>).paramSignatures = [...sigs, sig].sort();
+        continue;
+      }
       const node = makeNode(
         ctx,
         "ApexMethod",
@@ -1697,6 +1715,7 @@ export class ApexClassParser implements Parser<ApexClassInput> {
         {
           name: decl.name,
           arity: decl.params.length,
+          paramSignatures: [signatureKey(decl.params, ctx.namespace)],
           returnType: decl.returnType,
           modifiers: decl.modifiers,
           annotations: [],

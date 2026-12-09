@@ -169,3 +169,50 @@ describe("resolveApexDispatch", () => {
     expect(() => resolveApexDispatch(store, orgId, makeTestCtx())).not.toThrow();
   });
 });
+
+describe("resolveApexDispatch parameter types", () => {
+  const mk = (cls: string, sigs?: string[]) =>
+    node(`ApexMethod:${cls}.run(1)`, "ApexMethod", {
+      modifiers: ["public"],
+      ...(sigs ? { paramSignatures: sigs } : {}),
+    });
+  async function run(base?: string[], child?: string[]) {
+    const store = await seed();
+    store.mergeNodes([
+      node("ApexClass:Base", "ApexClass"),
+      node("ApexClass:Child", "ApexClass"),
+      mk("Base", base),
+      mk("Child", child),
+      node("ApexMethod:Caller.go(0)", "ApexMethod"),
+    ]);
+    store.mergeEdges([
+      edge(REL_TYPES.EXTENDS, "ApexClass:Child", "ApexClass:Base"),
+      edge(REL_TYPES.CALLS, "ApexMethod:Caller.go(0)", "ApexMethod:Base.run(1)"),
+    ]);
+    resolveApexDispatch(store, orgId, makeTestCtx());
+    return {
+      over: out(store, "OVERRIDES", "ApexMethod:Child.run(1)"),
+      calls: out(store, "CALLS", "ApexMethod:Caller.go(0)").filter((e) => e.attributes.inferred),
+    };
+  }
+
+  it("does not link same-arity overloads with different parameter types", async () => {
+    const r = await run(["string"], ["id"]);
+    expect(r.over).toHaveLength(0);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it("links same parameter types", async () => {
+    const r = await run(["list<string>"], ["list<string>"]);
+    expect(r.over).toHaveLength(1);
+    expect(r.over[0]?.attributes.signatureUnverified).toBeUndefined();
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0]?.attributes.signatureUnverified).toBeUndefined();
+  });
+
+  it("falls back to name+arity and flags the edge when a side has no types", async () => {
+    const r = await run(undefined, ["id"]);
+    expect(r.over[0]?.attributes.signatureUnverified).toBe(true);
+    expect(r.calls[0]?.attributes.signatureUnverified).toBe(true);
+  });
+});

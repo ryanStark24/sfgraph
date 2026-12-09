@@ -5,7 +5,9 @@
       "label": "ApexClass",
       "attributes": {
         "name": "AccountControllerTest",
-        "modifiers": ["public"],
+        "modifiers": [
+          "public"
+        ],
         "isTest": true,
         "apiVersion": "59.0"
       }
@@ -16,6 +18,9 @@
       "attributes": {
         "name": "testGetAccount",
         "arity": 0,
+        "paramSignatures": [
+          ""
+        ],
         "returnType": "void",
         "modifiers": [
           "static",
