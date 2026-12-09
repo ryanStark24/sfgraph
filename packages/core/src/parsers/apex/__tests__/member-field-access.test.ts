@@ -186,7 +186,7 @@ describe("ApexClassParser: receiver scoping", () => {
         void m() { rec.Email = 'q'; }
       }
     }`;
-    const { writes } = fieldEdges(await parseClass("Outer", body), "ApexMethod:Outer.m(0)");
+    const { writes } = fieldEdges(await parseClass("Outer", body), "ApexMethod:Outer.In2.m(0)");
     expect(writes).toEqual(["CustomField:Contact.Email"]);
   });
 });

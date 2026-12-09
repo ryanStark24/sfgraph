@@ -835,7 +835,18 @@
       "readers": [],
       "writers": ["ApexMethod:CaseHelper.apply(1)"],
       "grants": [],
-      "grants_count": 0
+      "grants_count": 0,
+      "readers_total": 0,
+      "writers_total": 1,
+      "readers_truncated": false,
+      "writers_truncated": false,
+      "caveats": [
+        {
+          "id": "omnistudio-field-use",
+          "applies_to": ["readers", "writers"],
+          "text": "Not tracked directly: OmniScript, Integration Procedure and FlexCard field reads and writes; check the DataRaptors they call (readers and writers there are not in the counts above)."
+        }
+      ]
     },
     "markdown": "**CustomField:Account.Tier__c** — readers 0 · writers 1 · grants 0\n\n### Readers (0)\n\n### Writers (1)\n- ApexMethod:CaseHelper.apply(1) — WRITES_FIELD"
   },
@@ -844,7 +855,18 @@
       "readers": ["ApexMethod:CaseService.run(0)"],
       "writers": [],
       "grants": [],
-      "grants_count": 0
+      "grants_count": 0,
+      "readers_total": 1,
+      "writers_total": 0,
+      "readers_truncated": false,
+      "writers_truncated": false,
+      "caveats": [
+        {
+          "id": "omnistudio-field-use",
+          "applies_to": ["readers", "writers"],
+          "text": "Not tracked directly: OmniScript, Integration Procedure and FlexCard field reads and writes; check the DataRaptors they call (readers and writers there are not in the counts above)."
+        }
+      ]
     },
     "markdown": "**CustomField:Case.Priority__c** — readers 1 · writers 0 · grants 0\n\n### Readers (1)\n- ApexMethod:CaseService.run(0) — READS_FIELD\n\n### Writers (0)"
   },

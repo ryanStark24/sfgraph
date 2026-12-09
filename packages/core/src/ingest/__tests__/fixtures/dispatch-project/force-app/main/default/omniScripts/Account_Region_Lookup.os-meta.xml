@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<OmniScript xmlns="http://soap.sforce.com/2006/04/metadata">
+    <isIntegrationProcedure>true</isIntegrationProcedure>
+    <type>Account</type>
+    <subType>RegionLookup</subType>
+    <elements>
+        <name>ReadRegion</name>
+        <type>DataRaptor Extract Action</type>
+        <propertySet>{"objectName":"Account","fieldsRead":["Region_Code__c"]}</propertySet>
+    </elements>
+</OmniScript>

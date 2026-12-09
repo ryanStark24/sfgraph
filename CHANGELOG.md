@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.10.0 — 2026-12-09
+
+**Re-ingest once after upgrading**: inner classes get their own node names, so graphs built by 1.9.1 or earlier still hold the old ones.
+
+### Added
+
+- **Apex dispatch and overrides.** A new post-merge pass, `apex-dispatch-resolver`, does four things (`disableDispatchResolve` turns it off):
+  - It adds `OVERRIDES` edges from a subclass method to the base or interface method it overrides.
+  - It resolves inherited calls, so `new Sub().run()` where `run` lives on the base points at the base method.
+  - A call through an interface, abstract or virtual method also gets a `CALLS` edge to every concrete override in a descendant. These edges are flagged `inferred: true` and carry `dispatch` and `viaCall`. There are at most 100 per call, and `fanOutCapped` marks a cut list.
+  - Interface and `abstract` method declarations are now `ApexMethod` nodes (`abstract: true`).
+- **Field totals.** `analyze_field` now returns `readers_total` and `writers_total` (distinct sources, uncut) and `readers_truncated` / `writers_truncated` beside the capped lists.
+
+### Changed
+
+- **Inner classes are their own nodes**, `ApexClass:Outer.Inner` (`innerClass: true`), each with its own `EXTENDS` and `IMPLEMENTS`. Their methods are `ApexMethod:Outer.Inner.name(n)`, so two inner classes with the same method name no longer share one node. The opt-in AST parser mode is unchanged.
+- **OmniScript caveat covers reads too.** `analyze_field` has a structured `caveats` entry saying that OmniScript, Integration Procedure and FlexCard reads and writes are not counted. Before, the note only mentioned writes.
+
+### Known limits
+
+- The opt-in AST parser mode does not qualify inner classes.
+- `Inner.staticM()` still resolves to an unqualified target.
+- The `trace_*` tools don't treat inferred edges specially.
+
 ## 1.9.1 — 2026-11-27
 
 **1.9.0 was never published.** Everything that was in 1.9.0 ships here, together with a fix for unbounded disk use, so 1.9.1 is the first release after 1.8.2. Upgrading from 1.8.2 you get all of it; the 1.9.0 upgrade notes (re-ingest once, custom setting rows no longer stored by default) apply to you.

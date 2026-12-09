@@ -37,6 +37,14 @@ const WRITE_RELS = new Set([
 /** Max reader + writer lines printed together. */
 const LIST_CAP = 300;
 
+/**
+ * OmniScript, Integration Procedure and FlexCard field use is not an edge on the
+ * field (SG-15): it reaches the field only through the DataRaptors they call, so
+ * a reader or writer there is missing from the counts. Applies to reads and writes.
+ */
+const OMNISTUDIO_CAVEAT =
+  "Not tracked directly: OmniScript, Integration Procedure and FlexCard field reads and writes; check the DataRaptors they call (readers and writers there are not in the counts above).";
+
 const SF_API_NAME_RE = /^[A-Za-z][A-Za-z0-9_]*(?:__[a-zA-Z])?$/;
 
 const inputSchema = z.object({
@@ -201,7 +209,7 @@ defineTool({
         ...(omitted > 0
           ? ["Run `trace_upstream` on the field with `labels` to see the rest."]
           : []),
-        "Not tracked directly: OmniScript, Integration Procedure and FlexCard field use; check the DataRaptors they call.",
+        OMNISTUDIO_CAVEAT,
         "Flow field references are tracked (READS_FIELD/WRITES_FIELD from Flow).",
         "The graph excludes commented-out code and string-only mentions, so a text-search hit missing here is usually one of those.",
         "Run `trace_upstream` on the field to see what relies on its readers and writers.",
@@ -212,6 +220,18 @@ defineTool({
       markdown: report,
       data: {
         ...(node ? {} : { found: false, other: others.map((e) => e.srcQualifiedName) }),
+        // Uncut counts of distinct sources, next to the capped lists below.
+        readers_total: r.length,
+        writers_total: w.length,
+        readers_truncated: readersShown.length < readers.length,
+        writers_truncated: writersShown.length < writers.length,
+        caveats: [
+          {
+            id: "omnistudio-field-use",
+            applies_to: ["readers", "writers"],
+            text: OMNISTUDIO_CAVEAT,
+          },
+        ],
         readers: readersShown.map((e) => e.srcQualifiedName),
         writers: writersShown.map((e) => e.srcQualifiedName),
         grants: shownGrants.map((e) => e.srcQualifiedName),

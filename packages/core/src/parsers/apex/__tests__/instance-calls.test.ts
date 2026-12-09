@@ -213,7 +213,8 @@ describe("same-class, this. and super. calls", () => {
         }
       }`,
     );
-    expect(calls(edges, "ApexMethod:Outer.run(0)")).toEqual(["ApexMethod:Outer.go(1)"]);
+    // Inner-class methods are qnamed under the inner class (SG-5).
+    expect(calls(edges, "ApexMethod:Outer.run(0)")).toEqual(["ApexMethod:Outer.Inner.go(1)"]);
   });
 });
 

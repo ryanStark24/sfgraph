@@ -1,0 +1,7 @@
+{
+  "packageDirectories": [{ "path": "force-app", "default": true }],
+  "name": "sfgraph-golden-dispatch",
+  "namespace": "",
+  "sfdcLoginUrl": "https://login.example.com",
+  "sourceApiVersion": "62.0"
+}

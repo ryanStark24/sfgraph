@@ -274,4 +274,63 @@ describe("analyze_field", () => {
     const d = defaultRegistry.get("analyze_field")?.schema.description ?? "";
     expect(d).not.toMatch(/commented-out|NOT tracked/);
   });
+
+  // I-5 / SG-7: uncut totals next to the capped lists.
+  it("returns uncut readers_total and writers_total when the lists are capped", async () => {
+    fix.addNode({ qualifiedName: "CustomField:Account.Busy", label: "CustomField" });
+    for (let i = 0; i < 350; i++) {
+      fix.addEdge({
+        srcQualifiedName: `ApexClass:R${i}`,
+        dstQualifiedName: "CustomField:Account.Busy",
+        relType: REL_TYPES.READS_FIELD,
+      });
+    }
+    for (let i = 0; i < 5; i++) {
+      fix.addEdge({
+        srcQualifiedName: `ApexClass:W${i}`,
+        dstQualifiedName: "CustomField:Account.Busy",
+        relType: REL_TYPES.WRITES_FIELD,
+      });
+    }
+    const r = await callTool("analyze_field", { org: fix.orgId, object: "Account", field: "Busy" });
+    const d = r.data as {
+      readers: string[];
+      writers: string[];
+      readers_total: number;
+      writers_total: number;
+      readers_truncated: boolean;
+    };
+    expect(d.readers_total).toBe(350);
+    expect(d.writers_total).toBe(5);
+    expect(d.readers.length + d.writers.length).toBe(300);
+    expect(d.readers_truncated).toBe(true);
+  });
+
+  it("counts a source once in the totals however many ways it touches the field", async () => {
+    fix.addEdge({
+      srcQualifiedName: "ApexClass:Reader",
+      dstQualifiedName: "CustomField:Account.Name",
+      relType: REL_TYPES.READS_FIELD,
+      attributes: { via: "again" },
+    });
+    const r = await callTool("analyze_field", { org: fix.orgId, object: "Account", field: "Name" });
+    const d = r.data as {
+      readers_total: number;
+      writers_total: number;
+      readers_truncated: boolean;
+    };
+    expect(d.readers_total).toBe(1);
+    expect(d.writers_total).toBe(1);
+    expect(d.readers_truncated).toBe(false);
+  });
+
+  // I-5 / SG-15: the OmniScript / Integration Procedure caveat covers reads as well as writes.
+  it("carries a structured caveat that OmniStudio reads and writes are not counted", async () => {
+    const r = await callTool("analyze_field", { org: fix.orgId, object: "Account", field: "Name" });
+    const d = r.data as { caveats: Array<{ id: string; applies_to: string[]; text: string }> };
+    const c = d.caveats.find((x) => x.id === "omnistudio-field-use");
+    expect(c?.applies_to).toEqual(["readers", "writers"]);
+    expect(c?.text).toMatch(/reads and writes/);
+    expect(r.markdown).toMatch(/Integration Procedure and FlexCard field reads and writes/);
+  });
 });

@@ -16,6 +16,7 @@ import {
   isUserClassName,
   localVarNames,
 } from "./class-refs.js";
+import { type ClassSpan, classSpans, spanAt } from "./class-spans.js";
 import { parseAnnotations, stripCommentsAndStrings } from "./common.js";
 import {
   PLACEHOLDER,
@@ -32,6 +33,7 @@ import {
   paramDecls,
 } from "./field-access.js";
 import {
+  type ApexClassDecl,
   type RecordTypeOpts,
   collectPutHelpers,
   emitInstanceCallEdges,
@@ -424,6 +426,61 @@ function findMethods(src: string, className?: string): MethodInfo[] {
     }
     re.lastIndex = closeIdx + 1;
     m = re.exec(src);
+  }
+  return out;
+}
+
+const BODILESS_RE =
+  /(?:@[\w()=,'"\s.]+\s+)*((?:(?:public|private|protected|global|virtual|override|abstract|static|webservice)\s+)*)([A-Za-z_][\w<>,.\s[\]]*?)\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*;/gi;
+
+/**
+ * `Type name(params);` declared straight in an interface body, or with the
+ * `abstract` modifier in a class body. `cleaned` has comments and strings
+ * stripped, so a `;` after `)` at class-body level is a declaration, never a call.
+ */
+function findBodilessMethods(
+  cleaned: string,
+  spans: readonly ClassSpan[],
+): Array<{
+  owner: ClassSpan;
+  name: string;
+  params: string[];
+  returnType: string;
+  modifiers: string[];
+}> {
+  const out: ReturnType<typeof findBodilessMethods> = [];
+  for (const m of cleaned.matchAll(BODILESS_RE)) {
+    const at = m.index ?? 0;
+    const owner = spanAt(spans, at);
+    if (!owner || owner.kind === "enum") continue;
+    // Straight in the type's body: nothing but declarations between its `{` and here
+    // at depth 1 (a call inside a method body is deeper).
+    let depth = 0;
+    for (let i = owner.open; i < at; i++) {
+      if (cleaned[i] === "{") depth++;
+      else if (cleaned[i] === "}") depth--;
+    }
+    if (depth !== 1) continue;
+    const modifiers = (m[1] ?? "")
+      .trim()
+      .split(/\s+/)
+      .filter((x) => x.length > 0);
+    const returnType = (m[2] ?? "").trim();
+    const name = m[3] ?? "";
+    if (owner.kind === "class" && !modifiers.some((x) => x.toLowerCase() === "abstract")) continue;
+    if (
+      NON_METHOD_KEYWORDS.has(returnType.toLowerCase()) ||
+      NON_METHOD_KEYWORDS.has(name.toLowerCase()) ||
+      MODIFIER_KEYWORDS.has(returnType.toLowerCase())
+    )
+      continue;
+    out.push({
+      owner,
+      name,
+      params: parseParams(m[4] ?? ""),
+      returnType,
+      modifiers: owner.kind === "interface" && modifiers.length === 0 ? ["public"] : modifiers,
+    });
   }
   return out;
 }
@@ -1273,6 +1330,112 @@ export class ApexClassParser implements Parser<ApexClassInput> {
       d.arities.add(m.params.length);
       declared.set(m.name.toLowerCase(), d);
     }
+    // Every type in the file by qualified name (`Outer`, `Outer.Inner`): an inner
+    // class's methods are qnamed under it, so same-named methods of two inner
+    // classes stay distinct nodes.
+    const spans = classSpans(cleaned, effectiveName);
+    const ownerOf = (pos: number): string => spanAt(spans, pos)?.qname ?? effectiveName;
+    const classDecls = new Map<string, ApexClassDecl>();
+    for (const sp of spans) {
+      classDecls.set(sp.qname.toLowerCase(), {
+        qname: sp.qname,
+        kind: sp.kind,
+        methods: new Map(),
+      });
+    }
+    if (!classDecls.has(effectiveName.toLowerCase()))
+      classDecls.set(effectiveName.toLowerCase(), {
+        qname: effectiveName,
+        kind: "class",
+        methods: new Map(),
+      });
+    for (const m of methods) {
+      const cd = classDecls.get(ownerOf(m.startIdx).toLowerCase());
+      if (!cd) continue;
+      const d = cd.methods.get(m.name.toLowerCase()) ?? {
+        name: m.name,
+        arities: new Set<number>(),
+      };
+      d.arities.add(m.params.length);
+      cd.methods.set(m.name.toLowerCase(), d);
+    }
+    // Abstract and interface declarations are callable methods too.
+    const bodiless = findBodilessMethods(cleaned, spans);
+    for (const b of bodiless) {
+      const cd = classDecls.get(b.owner.qname.toLowerCase());
+      if (!cd) continue;
+      const d = cd.methods.get(b.name.toLowerCase()) ?? {
+        name: b.name,
+        arities: new Set<number>(),
+      };
+      d.arities.add(b.params.length);
+      cd.methods.set(b.name.toLowerCase(), d);
+      const fd = declared.get(b.name.toLowerCase()) ?? { name: b.name, arities: new Set<number>() };
+      fd.arities.add(b.params.length);
+      declared.set(b.name.toLowerCase(), fd);
+    }
+    const typeQname = (qname: string, kind: ClassSpan["kind"]): string =>
+      qname === effectiveName
+        ? classQname
+        : `${kind === "interface" ? "ApexInterface" : "ApexClass"}:${qname}`;
+    // Inner types: their own nodes and hierarchy edges (the outer type's are above).
+    for (const sp of spans) {
+      if (sp.parent === null || sp.kind === "enum") continue;
+      const qn = typeQname(sp.qname, sp.kind);
+      const mods = stripAnnotations(sp.prefix)
+        .trim()
+        .split(/\s+/)
+        .filter((x) => x.length > 0);
+      nodes.push(
+        makeNode(
+          ctx,
+          sp.kind === "interface" ? "ApexInterface" : "ApexClass",
+          qn,
+          {
+            name: sp.qname,
+            modifiers: mods,
+            isTest: false,
+            apiVersion,
+            innerClass: true,
+            outerClass: effectiveName,
+            ...shadowAttr,
+          },
+          fileHash,
+        ),
+      );
+      const extIdx = sp.tail.search(/\bextends\b/i);
+      const implIdx = sp.tail.search(/\bimplements\b/i);
+      const clause = (from: number, kwLen: number): string[] => {
+        if (from < 0) return [];
+        const ends = [extIdx, implIdx].filter((x) => x > from);
+        return splitTopLevel(
+          sp.tail.slice(from + kwLen, ends.length > 0 ? Math.min(...ends) : sp.tail.length),
+        )
+          .map(stripTypeArgs)
+          .filter((x) => x.length > 0);
+      };
+      // A sibling or enclosing inner type of this file is qualified; anything else is global.
+      const resolveSuper = (name: string, wantInterface: boolean): string => {
+        for (let p: string | null = sp.parent; p !== null; ) {
+          const hit = classDecls.get(`${p}.${name}`.toLowerCase());
+          if (hit) return typeQname(hit.qname, hit.kind);
+          const up = p.lastIndexOf(".");
+          p = up < 0 ? null : p.slice(0, up);
+        }
+        const top = classDecls.get(name.toLowerCase());
+        if (top && name.toLowerCase() === effectiveName.toLowerCase())
+          return typeQname(top.qname, top.kind);
+        return `${wantInterface ? "ApexInterface" : "ApexClass"}:${stripNs(name, ctx.namespace)}`;
+      };
+      for (const parent of clause(extIdx, "extends".length)) {
+        edges.push(
+          makeEdge(ctx, qn, REL_TYPES.EXTENDS, resolveSuper(parent, sp.kind === "interface")),
+        );
+      }
+      for (const impl of clause(implIdx, "implements".length)) {
+        edges.push(makeEdge(ctx, qn, REL_TYPES.IMPLEMENTS, resolveSuper(impl, true)));
+      }
+    }
     const parentName = header.isInterface ? null : header.extendsClass;
     emitPageRefEdges(ctx, classQname, cleaned, edges);
     const methodQueries: string[] = [];
@@ -1282,7 +1445,10 @@ export class ApexClassParser implements Parser<ApexClassInput> {
     const declRanges: Array<{ text: string; start: number }> = [];
     for (const m of methods) {
       const methodEdgeStart = edges.length;
-      const methodQname = `ApexMethod:${effectiveName}.${m.name}(${m.params.length})`;
+      const owner = ownerOf(m.startIdx);
+      const ownerSpan = spans.find((x) => x.qname === owner);
+      const ownerQname = ownerSpan ? typeQname(owner, ownerSpan.kind) : classQname;
+      const methodQname = `ApexMethod:${owner}.${m.name}(${m.params.length})`;
       const annotationsLower = m.annotations.map((a) => a.toLowerCase());
       const auraEnabled = annotationsLower.includes("auraenabled");
       const isInvocable = annotationsLower.includes("invocablemethod");
@@ -1346,7 +1512,7 @@ export class ApexClassParser implements Parser<ApexClassInput> {
       );
       nodes.push(methodNode);
       methodNodes.set(methodQname, methodNode);
-      edges.push(makeEdge(ctx, classQname, REL_TYPES.CONTAINS_METHOD, methodQname));
+      edges.push(makeEdge(ctx, ownerQname, REL_TYPES.CONTAINS_METHOD, methodQname));
 
       // Snippet: the raw method body keyed on the method's qname. startLine is
       // the line the body text starts on (the line of its opening brace), so
@@ -1486,6 +1652,8 @@ export class ApexClassParser implements Parser<ApexClassInput> {
           lookup: callLookup,
           scope: methodScope,
           selfName: effectiveName,
+          selfClass: owner,
+          classes: classDecls,
           parentName,
           declared,
           fields: outerFields,
@@ -1513,6 +1681,46 @@ export class ApexClassParser implements Parser<ApexClassInput> {
       setDynamicSoqlSkips(
         methodNode,
         emitDynamicSoqlEdges(ctx, methodQname, queries, edges, methodEdgeStart),
+      );
+    }
+
+    // Bodiless declarations (interface methods, `abstract` methods): a node of
+    // their own, so a call through the interface or the abstract class lands on
+    // a real method that implementers and overrides can point at.
+    for (const decl of bodiless) {
+      const qn = `ApexMethod:${decl.owner.qname}.${decl.name}(${decl.params.length})`;
+      if (methodNodes.has(qn)) continue;
+      const node = makeNode(
+        ctx,
+        "ApexMethod",
+        qn,
+        {
+          name: decl.name,
+          arity: decl.params.length,
+          returnType: decl.returnType,
+          modifiers: decl.modifiers,
+          annotations: [],
+          auraEnabled: false,
+          isInvocable: false,
+          isRemote: false,
+          isFuture: false,
+          httpVerbs: [],
+          isTest: false,
+          abstract: true,
+        },
+        sha256(
+          `${APEX_NODE_HASH_SALT}\nabstract\n${JSON.stringify([
+            decl.name,
+            decl.returnType,
+            decl.params,
+            decl.modifiers,
+          ])}`,
+        ),
+      );
+      nodes.push(node);
+      methodNodes.set(qn, node);
+      edges.push(
+        makeEdge(ctx, typeQname(decl.owner.qname, decl.owner.kind), REL_TYPES.CONTAINS_METHOD, qn),
       );
     }
 
